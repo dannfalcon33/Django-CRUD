@@ -1,0 +1,29 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{% block title %}Mi App{% endblock %}</title>
+    <link rel="stylesheet" href="{% static 'app/styles.css' %}" />
+  </head>
+  <body>
+    <header class="site-header">
+      <nav class="nav">
+        <a class="brand" href="{% url 'index' %}">Django App</a>
+        <div class="nav-spacer"></div>
+        <!-- Ejemplo de enlaces futuros -->
+        <!-- <a href="#">Acerca</a> <a href="#">Contacto</a> -->
+      </nav>
+    </header>
+
+    <main class="container">
+      {% block content %}{% endblock %}
+    </main>
+
+    <footer class="site-footer">
+      <small>© {{ now|default:2025 }} Mi App • Construido con Django</small>
+    </footer>
+  </body>
+</html>
+

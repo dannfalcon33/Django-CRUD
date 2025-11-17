@@ -1,0 +1,339 @@
+{% extends 'app/base.html' %}
+
+{% block title %}Contactos{% endblock %}
+
+{% block content %}
+  <section class="contacts">
+    <div
+      id="notification"
+      class="notification"
+      aria-live="polite"
+      aria-atomic="true"
+    ></div>
+    <div class="contacts__header">
+      <div>
+        <h1>Agenda telefónica</h1>
+        <p>Administra tu lista de contactos desde una sola pantalla.</p>
+      </div>
+      <button class="btn btn--accent" id="newContactBtn">+ Nuevo contacto</button>
+    </div>
+
+    <div class="table-wrapper">
+      <table class="contacts-table" id="contactsTable">
+        <thead>
+          <tr>
+            <th>Nombre</th>
+            <th>Teléfono</th>
+            <th>Correo</th>
+            <th>Notas</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="contactsTableBody">
+          {% for contact in contacts %}
+            <tr data-contact-id="{{ contact.id }}">
+              <td class="contact-name">{{ contact.full_name }}</td>
+              <td class="contact-phone">{{ contact.phone_number }}</td>
+              <td class="contact-email">{{ contact.email|default:"—" }}</td>
+              <td class="contact-notes">{{ contact.notes|default:"" }}</td>
+              <td class="contact-actions">
+                <button class="btn btn--ghost btn-edit" data-id="{{ contact.id }}">Editar</button>
+                <button class="btn btn--ghost btn-delete" data-id="{{ contact.id }}">Eliminar</button>
+              </td>
+            </tr>
+          {% empty %}
+            <tr>
+              <td colspan="5" class="empty-state">Aún no hay contactos. Agrega el primero.</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <div class="modal" id="contactModal" aria-hidden="true">
+    <div class="modal__backdrop"></div>
+    <div class="modal__dialog">
+      <button class="modal__close" type="button" id="closeModalBtn" aria-label="Cerrar">×</button>
+      <h2 id="modalTitle">Nuevo contacto</h2>
+      <form
+        id="contactForm"
+        data-create-url="{% url 'contact_create' %}"
+        data-update-url-template="{% url 'contact_update' 0 %}"
+        data-delete-url-template="{% url 'contact_delete' 0 %}"
+      >
+        {% csrf_token %}
+        <input type="hidden" name="contact_id" id="contactIdField" />
+
+        <div class="form-grid">
+          <label class="form-field" for="{{ form.full_name.id_for_label }}">
+            <span class="form-field__label">Nombre completo</span>
+            <input
+              type="text"
+              id="{{ form.full_name.id_for_label }}"
+              name="{{ form.full_name.name }}"
+              maxlength="{{ form.full_name.field.max_length }}"
+              placeholder="Ej. Ana Pérez"
+              required
+            />
+          </label>
+
+          <label class="form-field" for="{{ form.phone_number.id_for_label }}">
+            <span class="form-field__label">Teléfono</span>
+            <input
+              type="text"
+              id="{{ form.phone_number.id_for_label }}"
+              name="{{ form.phone_number.name }}"
+              maxlength="{{ form.phone_number.field.max_length }}"
+              placeholder="+51 999 999 999"
+              required
+            />
+            <span class="form-field__hint">Añade código de país si aplica.</span>
+          </label>
+
+          <label class="form-field" for="{{ form.email.id_for_label }}">
+            <span class="form-field__label">Correo electrónico <small>(opcional)</small></span>
+            <input
+              type="email"
+              id="{{ form.email.id_for_label }}"
+              name="{{ form.email.name }}"
+              placeholder="nombre@correo.com"
+            />
+          </label>
+
+          <label class="form-field form-field--full" for="{{ form.notes.id_for_label }}">
+            <span class="form-field__label">Notas</span>
+            <textarea
+              id="{{ form.notes.id_for_label }}"
+              name="{{ form.notes.name }}"
+              rows="3"
+              placeholder="Cumpleaños, datos extra o instrucciones..."
+            ></textarea>
+          </label>
+        </div>
+
+        <div class="modal__actions">
+          <button type="button" class="btn btn--ghost" id="cancelBtn">Cancelar</button>
+          <button type="submit" class="btn btn--accent" id="submitBtn">Guardar contacto</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal" id="confirmDeleteModal" aria-hidden="true">
+    <div class="modal__backdrop"></div>
+    <div class="modal__dialog">
+      <h2>Eliminar contacto</h2>
+      <p id="confirmDeleteText">¿Eliminar este contacto?</p>
+      <div class="modal__actions">
+        <button type="button" class="btn btn--ghost" id="cancelDeleteBtn">Cancelar</button>
+        <button type="button" class="btn btn--accent" id="confirmDeleteBtn">Eliminar</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const modal = document.getElementById("contactModal");
+    const modalTitle = document.getElementById("modalTitle");
+    const contactForm = document.getElementById("contactForm");
+    const contactsTableBody = document.getElementById("contactsTableBody");
+    const newButton = document.getElementById("newContactBtn");
+    const cancelBtn = document.getElementById("cancelBtn");
+    const closeBtn = document.getElementById("closeModalBtn");
+    const submitBtn = document.getElementById("submitBtn");
+    const contactIdField = document.getElementById("contactIdField");
+    const notification = document.getElementById("notification");
+    const confirmModal = document.getElementById("confirmDeleteModal");
+    const confirmDeleteText = document.getElementById("confirmDeleteText");
+    const confirmDeleteBtn = document.getElementById("confirmDeleteBtn");
+    const cancelDeleteBtn = document.getElementById("cancelDeleteBtn");
+    let notificationTimeout;
+    let pendingDeleteRow = null;
+    let pendingDeleteId = null;
+
+    const csrfToken = document.querySelector("[name=csrfmiddlewaretoken]").value;
+    const urlTemplates = {
+      update: contactForm.dataset.updateUrlTemplate,
+      delete: contactForm.dataset.deleteUrlTemplate,
+      create: contactForm.dataset.createUrl,
+    };
+
+    const buildUrl = (template, id) => template.replace(/\/0\//, `/${id}/`);
+
+    const openModal = (title) => {
+      modal.classList.add("is-visible");
+      modalTitle.textContent = title;
+    };
+
+    const showNotification = (message, type = "success") => {
+      if (!notification) return;
+      notification.textContent = message;
+      notification.classList.remove("notification--success", "notification--update", "notification--delete");
+      notification.classList.add(`notification--${type}`);
+      notification.classList.add("is-visible");
+      if (notificationTimeout) {
+        clearTimeout(notificationTimeout);
+      }
+      notificationTimeout = setTimeout(() => {
+        notification.classList.remove("is-visible");
+      }, 3000);
+    };
+
+    const closeModal = () => {
+      modal.classList.remove("is-visible");
+      contactForm.reset();
+      contactIdField.value = "";
+      submitBtn.textContent = "Guardar contacto";
+    };
+
+    const openConfirmModal = (row) => {
+      if (!confirmModal) return;
+      pendingDeleteRow = row;
+      pendingDeleteId = row ? row.dataset.contactId : null;
+      if (confirmDeleteText && row) {
+        const name = row.querySelector(".contact-name")?.textContent.trim() || "este contacto";
+        confirmDeleteText.textContent = `¿Eliminar el contacto "${name}"?`;
+      }
+      confirmModal.classList.add("is-visible");
+    };
+
+    const closeConfirmModal = () => {
+      if (!confirmModal) return;
+      confirmModal.classList.remove("is-visible");
+      pendingDeleteRow = null;
+      pendingDeleteId = null;
+    };
+
+    const fillForm = (contactRow) => {
+      document.getElementById("id_full_name").value = contactRow.querySelector(".contact-name").textContent.trim();
+      document.getElementById("id_phone_number").value = contactRow.querySelector(".contact-phone").textContent.trim();
+      const emailValue = contactRow.querySelector(".contact-email").textContent.trim();
+      document.getElementById("id_email").value = emailValue === "—" ? "" : emailValue;
+      document.getElementById("id_notes").value = contactRow.querySelector(".contact-notes").textContent.trim();
+    };
+
+    const buildRow = (contact) => {
+      const row = document.createElement("tr");
+      row.dataset.contactId = contact.id;
+      row.innerHTML = `
+        <td class="contact-name">${contact.full_name}</td>
+        <td class="contact-phone">${contact.phone_number}</td>
+        <td class="contact-email">${contact.email || "—"}</td>
+        <td class="contact-notes">${contact.notes || ""}</td>
+        <td class="contact-actions">
+          <button class="btn btn--ghost btn-edit" data-id="${contact.id}">Editar</button>
+          <button class="btn btn--ghost btn-delete" data-id="${contact.id}">Eliminar</button>
+        </td>`;
+      return row;
+    };
+
+    const setRowValues = (row, contact) => {
+      row.querySelector(".contact-name").textContent = contact.full_name;
+      row.querySelector(".contact-phone").textContent = contact.phone_number;
+      row.querySelector(".contact-email").textContent = contact.email || "—";
+      row.querySelector(".contact-notes").textContent = contact.notes || "";
+    };
+
+    const request = async (url, data) => {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "X-CSRFToken": csrfToken },
+        body: data,
+      });
+      if (!response.ok) {
+        const errorData = await response.json();
+        throw errorData;
+      }
+      return response.json();
+    };
+
+    contactForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Guardando...";
+
+      const formData = new FormData(contactForm);
+      const contactId = contactIdField.value;
+      const targetUrl = contactId ? buildUrl(urlTemplates.update, contactId) : urlTemplates.create;
+
+      try {
+        const { contact } = await request(targetUrl, formData);
+        const existingRow = contactsTableBody.querySelector(`[data-contact-id="${contact.id}"]`);
+        if (existingRow) {
+          setRowValues(existingRow, contact);
+          showNotification("Contacto actualizado correctamente.", "update");
+        } else {
+          contactsTableBody.appendChild(buildRow(contact));
+          const emptyRow = contactsTableBody.querySelector(".empty-state");
+          if (emptyRow) {
+            emptyRow.parentElement.remove();
+          }
+          showNotification("Contacto registrado correctamente.", "success");
+        }
+        closeModal();
+      } catch (error) {
+        alert("No se pudo guardar el contacto. Verifica los datos.");
+        console.error(error);
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Guardar contacto";
+      }
+    });
+
+    newButton.addEventListener("click", () => {
+      openModal("Nuevo contacto");
+    });
+
+    cancelBtn.addEventListener("click", closeModal);
+    closeBtn.addEventListener("click", closeModal);
+    modal.addEventListener("click", (event) => {
+      if (event.target === modal || event.target.classList.contains("modal__backdrop")) {
+        closeModal();
+      }
+    });
+
+    if (confirmModal) {
+      cancelDeleteBtn.addEventListener("click", closeConfirmModal);
+      confirmModal.addEventListener("click", (event) => {
+        if (event.target === confirmModal || event.target.classList.contains("modal__backdrop")) {
+          closeConfirmModal();
+        }
+      });
+      confirmDeleteBtn.addEventListener("click", async () => {
+        if (!pendingDeleteRow || !pendingDeleteId) {
+          closeConfirmModal();
+          return;
+        }
+        try {
+          await request(buildUrl(urlTemplates.delete, pendingDeleteId), new FormData());
+          pendingDeleteRow.remove();
+          if (!contactsTableBody.children.length) {
+            const emptyRow = document.createElement("tr");
+            emptyRow.innerHTML = '<td colspan="5" class="empty-state">No hay contactos.</td>';
+            contactsTableBody.appendChild(emptyRow);
+          }
+          showNotification("Contacto eliminado correctamente.", "delete");
+        } catch (error) {
+          alert("No se pudo eliminar el contacto.");
+        } finally {
+          closeConfirmModal();
+        }
+      });
+    }
+
+    contactsTableBody.addEventListener("click", async (event) => {
+      if (event.target.matches(".btn-edit")) {
+        const row = event.target.closest("tr");
+        contactIdField.value = row.dataset.contactId;
+        fillForm(row);
+        submitBtn.textContent = "Actualizar contacto";
+        openModal("Editar contacto");
+      }
+
+      if (event.target.matches(".btn-delete")) {
+        const row = event.target.closest("tr");
+        openConfirmModal(row);
+      }
+    });
+  </script>
+{% endblock %}
